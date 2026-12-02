@@ -2,7 +2,7 @@
   "name": "acktors",
   "version": "0.0.0",
   "private": true,
-  "description": "Stateful apps and agents on Cloudflare Durable Objects whose work happens exactly once, through crashes and deploys.",
+  "description": "Multi-step work on Cloudflare Durable Objects that happens exactly once, through crashes and deploys.",
   "license": "MIT",
   "files": [
     "dist"

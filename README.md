@@ -1,11 +1,11 @@
 # Acktors
 
-Stateful apps and agents on Cloudflare Durable Objects whose work happens exactly once, through
-crashes and deploys.
+Multi-step work on Cloudflare Durable Objects that happens exactly once, through crashes and
+deploys: charging a card and emailing the receipt, sending an alert, syncing to another service, or
+an AI agent running its tools.
 
 A Durable Object can reset at any moment: a deploy, an out-of-memory kill, a platform restart. Code
-that calls a model, rolls back a deploy and posts to Slack in one loop then either loses the turn
-or does things twice. Acktors runs that work as **named steps with saved progress**: a finished step
+that does several things in a row then either loses the work or does some of it twice. Acktors runs that work as **named steps with saved progress**: a finished step
 never runs again, an outside call says how it may be retried, and a call cut off by a crash comes
 back as `Unknown` instead of happening twice.
 
