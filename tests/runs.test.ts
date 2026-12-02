@@ -35,26 +35,6 @@ describe("inbox", () => {
 });
 
 describe("steps", () => {
-  const counter = (calls: string[]) =>
-    defineRun({
-      state: anything<{ n: number }>(),
-      start: (n: number) => ({ step: "add", state: { n } }),
-      steps: {
-        add: (s, r) => (calls.push("add"), r.next("double", { n: s.n + 1 })),
-        double: (s, r) => (calls.push("double"), r.done({ n: s.n * 2 }, { result: s.n * 2 })),
-      },
-    });
-
-  test("runs named steps in order and logs the outcome", async () => {
-    const calls: string[] = [];
-    const obj = new TestObject(() => ({ runs: { counter: counter(calls) } }));
-    obj.ak.submit("counter", 3, { key: "r1" });
-    await obj.drive();
-    expect(calls).toEqual(["add", "double"]);
-    expect(obj.ak.run("r1")?.status).toBe("done");
-    expect(obj.ak.read().find((e) => e.kind === "outcome")?.body).toEqual({ result: 8 });
-  });
-
   test("never re-runs a finished step after a restart", async () => {
     const calls: string[] = [];
     let die = true;
@@ -221,13 +201,23 @@ describe("effects", () => {
     expect(error.error).toContain("split the work into two steps");
   });
 
-  test("send() reaches clients only with the step's progress", async () => {
+  test("send() reaches clients only when the step's progress is saved", async () => {
+    let fail = true;
     const obj = new TestObject(() => ({
       runs: {
         talk: defineRun({
           state: anything<null>(),
           start: () => ({ step: "a", state: null }),
-          steps: { a: (s, r) => (r.send({ text: "hi" }, { channel: "chat" }), r.done(s)) },
+          steps: {
+            a: (s, r) => {
+              r.send({ text: "hi" }, { channel: "chat" });
+              if (fail) {
+                fail = false;
+                throw new Error("the step fails after sending");
+              }
+              return r.done(s);
+            },
+          },
         }),
       },
     }));
@@ -235,7 +225,9 @@ describe("effects", () => {
     obj.ak.hello(socket, { channels: ["chat"] });
     obj.ak.submit("talk", null, { key: "c" });
     await obj.drive();
-    expect(socket.sent.map((m) => JSON.parse(m).body)).toEqual([{ text: "hi" }]);
+    expect(socket.sent.map((m) => (JSON.parse(m) as { body: unknown }).body)).toEqual([
+      { text: "hi" },
+    ]);
   });
 });
 

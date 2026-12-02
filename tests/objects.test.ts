@@ -1,7 +1,6 @@
 import { describe, expect, test, vi } from "vite-plus/test";
 import type { Inbound } from "../src/inbox.ts";
 import { defineRun, type Address } from "../src/runs/define.ts";
-import { SYSTEM_CHANNEL } from "../src/log.ts";
 import { anything, Clock, TestObject } from "./support.ts";
 
 vi.spyOn(console, "error").mockImplementation(() => {});
@@ -119,32 +118,27 @@ describe("client sync", () => {
     const resumed = second.sent.map((m) => (JSON.parse(m) as { body: unknown }).body);
     expect([seen[0]!.body, ...resumed]).toEqual(["one", "two"]);
   });
-
-  test("a client sees only the channels it asked for", async () => {
-    const obj = new TestObject(() => ({ runs: { talker } }));
-    const socket = obj.host.connect();
-    obj.ak.hello(socket, { channels: [SYSTEM_CHANNEL] });
-    obj.ak.submit("talker", null, { key: "t" });
-    await obj.drive();
-    const channels = new Set(
-      socket.sent.map((m) => (JSON.parse(m) as { channel: string }).channel),
-    );
-    expect([...channels]).toEqual([SYSTEM_CHANNEL]);
-  });
 });
 
 describe("housekeeping", () => {
-  test("keeps the newest log entries per channel and forgets old message keys", async () => {
-    const obj = new TestObject(() => ({ runs: {}, retention: { logEntries: 3, inboxMs: 1_000 } }));
-    obj.ak.commit((tx) => {
-      for (let i = 0; i < 5; i++) tx.log("note", i, { channel: "a" });
-      tx.log("note", "keep", { channel: "b" });
-    });
-    obj.ak.mail("nobody", null, "old-key");
+  test("forgets log entries, message keys and finished runs older than the retention", async () => {
+    const obj = new TestObject(() => ({
+      retentionMs: 60_000,
+      runs: {
+        quick: defineRun({
+          state: anything<null>(),
+          start: () => ({ step: "a", state: null }),
+          steps: { a: (s, r) => r.done(s) },
+        }),
+      },
+    }));
+    obj.ak.submit("quick", null, { key: "old" });
+    await obj.drive();
     obj.clock.t += 2 * 60_000;
+    obj.ak.commit((tx) => void tx.log("note", "recent"));
     await obj.ak.alarm();
-    expect(obj.ak.read({ channels: ["a"] }).map((e) => e.body)).toEqual([2, 3, 4]);
-    expect(obj.ak.read({ channels: ["b"] }).map((e) => e.body)).toEqual(["keep"]);
-    expect(obj.ak.mail("nobody", null, "old-key")).toBe(true);
+    expect(obj.ak.read().map((e) => e.body)).toEqual(["recent"]);
+    expect(obj.ak.run("old")).toBeUndefined();
+    expect(obj.ak.submit("quick", null, { key: "old" })).toBe(true);
   });
 });

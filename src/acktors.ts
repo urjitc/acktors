@@ -3,11 +3,13 @@ import type { Core, CoreTx, Settings } from "./core.ts";
 import { TABLES } from "./core.ts";
 import type { Host, Socket } from "./host.ts";
 import { receive, type Inbound } from "./inbox.ts";
-import { append, read, trim, type LogEntry, type LogOptions, type ReadOptions } from "./log.ts";
+import { append, read, type LogEntry, type LogOptions, type ReadOptions } from "./log.ts";
 import { migrate, type Migration } from "./migrate.ts";
 import { drain } from "./outbox.ts";
 import type { Address, AnyRun, RunDefinition } from "./runs/define.ts";
-import { cancelRun, nextDue, retryRun, runDueStep, type RunStatus } from "./runs/engine.ts";
+import { cancelRun, retryRun } from "./runs/lifecycle.ts";
+import type { RunStatus } from "./runs/row.ts";
+import { nextDue, runDueStep } from "./runs/step.ts";
 import { hello, push, type HelloOptions } from "./sync.ts";
 
 export interface AcktorsOptions<R extends Record<string, AnyRun>> {
@@ -21,14 +23,8 @@ export interface AcktorsOptions<R extends Record<string, AnyRun>> {
   readonly leaseMs?: number;
   /** Tries per step (crashes and errors) before the run fails. Default 5. */
   readonly maxAttempts?: number;
-  readonly retention?: {
-    /** Log entries kept per channel. Default 10 000. */
-    readonly logEntries?: number;
-    /** How long a message key is remembered for dedupe. Default 7 days. */
-    readonly inboxMs?: number;
-    /** How long a finished run's row is kept (its outcome stays in the log). Default 7 days. */
-    readonly finishedRunsMs?: number;
-  };
+  /** How long finished runs, message keys and log entries are kept. Default 7 days. */
+  readonly retentionMs?: number;
 }
 
 export interface RunInfo {
@@ -66,11 +62,7 @@ export function acktors<const R extends Record<string, AnyRun>>(
       (() => Promise.reject(new Error("Sending to another object needs the `deliver` option."))),
     leaseMs: options.leaseMs ?? 30_000,
     maxAttempts: options.maxAttempts ?? 5,
-    retention: {
-      logEntries: options.retention?.logEntries ?? 10_000,
-      inboxMs: options.retention?.inboxMs ?? 7 * DAY,
-      finishedRunsMs: options.retention?.finishedRunsMs ?? 7 * DAY,
-    },
+    retentionMs: options.retentionMs ?? 7 * DAY,
   };
 
   let alarmAt: number | null | undefined;
@@ -123,12 +115,10 @@ export function acktors<const R extends Record<string, AnyRun>>(
     const now = host.now();
     if (now - lastHousekeeping < HOUSEKEEPING_EVERY_MS) return;
     lastHousekeeping = now;
-    trim(host, settings.retention.logEntries);
-    host.exec("DELETE FROM _acktors_inbox WHERE at < ?", now - settings.retention.inboxMs);
-    host.exec(
-      "DELETE FROM _acktors_runs WHERE ended IS NOT NULL AND ended < ?",
-      now - settings.retention.finishedRunsMs,
-    );
+    const cutoff = now - settings.retentionMs;
+    host.exec("DELETE FROM _acktors_log WHERE at < ?", cutoff);
+    host.exec("DELETE FROM _acktors_inbox WHERE at < ?", cutoff);
+    host.exec("DELETE FROM _acktors_runs WHERE ended < ?", cutoff);
   }
 
   migrate(host, "acktors", TABLES);

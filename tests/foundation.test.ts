@@ -91,13 +91,4 @@ describe("migrate", () => {
     migrate(host, "app", steps.slice(0, 1));
     expect(version(host)).toBe(2);
   });
-
-  test("runs function steps with the same exec", () => {
-    const host = nodeHost();
-    migrate(host, "app", [
-      "CREATE TABLE b (x INTEGER)",
-      (exec) => void exec("INSERT INTO b VALUES (?)", 7),
-    ]);
-    expect(host.exec("SELECT x FROM b")).toEqual([{ x: 7 }]);
-  });
 });

@@ -70,13 +70,3 @@ export function read(host: Pick<Host, "exec">, options: ReadOptions = {}): LogEn
       at: Number(r["at"]),
     }));
 }
-
-/** Keep the newest `keep` entries of each channel. */
-export function trim(host: Pick<Host, "exec">, keep: number): void {
-  host.exec(
-    `DELETE FROM _acktors_log WHERE seq IN (
-       SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY channel ORDER BY seq DESC) AS n FROM _acktors_log)
-       WHERE n > ?)`,
-    keep,
-  );
-}

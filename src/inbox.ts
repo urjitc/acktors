@@ -1,6 +1,6 @@
 import type { Core } from "./core.ts";
 import type { Address } from "./runs/define.ts";
-import { cancelRun, createRun, deliverMail } from "./runs/engine.ts";
+import { cancelRun, createRun, deliverMail } from "./runs/lifecycle.ts";
 
 /** A message arriving at an object: from a client, another object's outbox, or your own code. */
 export type Inbound =

@@ -28,7 +28,10 @@ const incident = defineRun({
       const result = await run.once("rollback", () => rollbackDeploy(), {
         verify: () => deployStatus().then((d) => (d.rolledBack ? d : undefined)), // after a crash: did it happen?
       });
-      run.send({ text: result._tag === "Done" ? "Rolled back" : "Rollback status unknown" }, { channel: "chat" });
+      run.send(
+        { text: result._tag === "Done" ? "Rolled back" : "Rollback status unknown" },
+        { channel: "chat" },
+      );
       return run.wait("announce", s, { timeoutMs: 10 * 60_000 }); // until a human approves
     },
     async announce(s, run) {

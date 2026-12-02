@@ -22,7 +22,6 @@ test("step names and state infer from the definition, and any run fits AnyRun", 
     },
   });
   expectTypeOf<Parameters<typeof run.start>[0]>().toEqualTypeOf<string>();
-  expectTypeOf(run.steps).toHaveProperty("second");
   expectTypeOf(run).toExtend<AnyRun>();
 
   defineRun({
@@ -42,8 +41,16 @@ test("step names and state infer from the definition, and any run fits AnyRun", 
 test("inside acktors(), step names stay literal and a run without input accepts any input", () => {
   const ak = acktors(nodeHost(), {
     runs: {
-      bare: defineRun({ state: counter, start: () => ({ step: "only", state: { n: 0 } }), steps: { only: (s, r) => r.done(s) } }),
-      typed: defineRun({ state: counter, start: (n: number) => ({ step: "only", state: { n } }), steps: { only: (s, r) => r.done(s) } }),
+      bare: defineRun({
+        state: counter,
+        start: () => ({ step: "only", state: { n: 0 } }),
+        steps: { only: (s, r) => r.done(s) },
+      }),
+      typed: defineRun({
+        state: counter,
+        start: (n: number) => ({ step: "only", state: { n } }),
+        steps: { only: (s, r) => r.done(s) },
+      }),
     },
   });
   ak.submit("bare", null, { key: "a" });

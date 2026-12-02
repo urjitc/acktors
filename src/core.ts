@@ -15,11 +15,7 @@ export interface Settings {
   readonly deliver: (to: Address, message: Inbound) => Promise<void>;
   readonly leaseMs: number;
   readonly maxAttempts: number;
-  readonly retention: {
-    readonly logEntries: number;
-    readonly inboxMs: number;
-    readonly finishedRunsMs: number;
-  };
+  readonly retentionMs: number;
 }
 
 /** What the pieces share: the host, the settings, and a commit that logs, pushes and re-arms. */

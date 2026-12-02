@@ -14,8 +14,8 @@ export type StepResult<S, N extends string> =
       readonly step: N;
       readonly state: S;
       readonly timeoutMs: number | null;
+      readonly ignoreMail: boolean;
     }
-  | { readonly _tag: "Sleep"; readonly step: N; readonly state: S; readonly ms: number }
   | { readonly _tag: "Done"; readonly state: S; readonly outcome: unknown };
 
 /** The result of a `once` call: it happened, or a crash left it unknown and no `verify` settled it. */
@@ -27,7 +27,7 @@ export interface Address {
   readonly name: string;
 }
 
-/** A message for a run: a reply from a child, an approval, or anything sent with `tell`. */
+/** A message for a run: a reply from a child, an approval, a user's follow-up. */
 export interface Mail {
   readonly key: string;
   readonly body: unknown;
@@ -60,8 +60,6 @@ export interface RunContext<S, N extends string> {
   ): Promise<Once<T>>;
   /** A message for clients, written with the step's progress and pushed after it's saved. */
   send(body: unknown, options?: { readonly channel?: string }): void;
-  /** Mail for a run on another object, delivered after this step is saved, retried until accepted. */
-  tell(to: Address, runId: string, body: unknown, key: string): void;
   /** Start a child run on another object. Its outcome comes back as mail with key `${key}:reply`. */
   spawn(to: Address, run: string, input: unknown, key: string): void;
 

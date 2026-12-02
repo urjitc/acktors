@@ -23,7 +23,6 @@ export function nodeHost(
   options: { now?: () => number } = {},
 ): NodeHost {
   const now = options.now ?? Date.now;
-  let depth = 0;
   const sockets = new Set<MemorySocket>();
   db.exec(
     "CREATE TABLE IF NOT EXISTS _acktors_node_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)",
@@ -38,18 +37,13 @@ export function nodeHost(
   return {
     exec,
     transaction(fn) {
-      // Nested calls become savepoints, as Cloudflare's transactionSync does.
-      const name = `sp${depth}`;
-      db.exec(depth === 0 ? "BEGIN" : `SAVEPOINT ${name}`);
-      depth++;
+      db.exec("BEGIN");
       try {
         const result = fn();
-        depth--;
-        db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
+        db.exec("COMMIT");
         return result;
       } catch (error) {
-        depth--;
-        db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
+        db.exec("ROLLBACK");
         throw error;
       }
     },

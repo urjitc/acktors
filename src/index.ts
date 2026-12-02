@@ -29,7 +29,7 @@ export {
   type Step,
   type StepResult,
 } from "./runs/define.ts";
-export type { RunStatus } from "./runs/engine.ts";
+export type { RunStatus } from "./runs/row.ts";
 export type { StandardSchemaV1 } from "./schema.ts";
 export type { HelloOptions } from "./sync.ts";
 export { durableObjectHost, type DurableObjectContext } from "./hosts/cloudflare.ts";
