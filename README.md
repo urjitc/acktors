@@ -11,7 +11,7 @@ On Cloudflare this work often lives in a Durable Object: a small server with its
 - **drops the work**, so the user's request quietly disappears, or
 - **starts over**, and repeats what already happened, like charging the card twice.
 
-Restarts are rare and random, so none of this shows up in normal testing. Crash-testing three open-source apps built on Durable Objects found bugs like this in all three, none of them previously reported.
+Restarts are rare and random, so none of this shows up in normal testing. When I crash-tested three open-source apps built on Durable Objects, all three had bugs like this that nobody had reported.
 
 ## What Acktors does
 
@@ -39,40 +39,47 @@ It's a set of helpers you attach to your own Durable Object, not a base class yo
 
 ## What it looks like
 
+The shop from above: charge the card, then email the receipt.
+
 ```ts
-const incident = defineRun({
-  state: z.object({ notes: z.array(z.string()) }),
-  start: (report: string) => ({ step: "investigate", state: { notes: [report] } }),
+const checkout = defineRun({
+  state: z.object({ orderId: z.string(), email: z.string(), total: z.number() }),
+  start: (order: Order) => ({ step: "charge", state: order }),
   steps: {
-    async investigate(s, run) {
-      const logs = await run.safe("read_logs", () => readLogs());
-      return run.next("rollback", { notes: [...s.notes, logs] });
-    },
-    async rollback(s, run) {
-      await run.once("rollback", () => rollbackDeploy(), {
-        verify: () => checkIfRolledBack(),
+    async charge(order, run) {
+      await run.once("charge card", () => payments.charge(order.orderId, order.total), {
+        verify: () => payments.findCharge(order.orderId), // after a crash: did it go through?
       });
-      return run.done(s, "rolled back");
+      return run.next("sendReceipt", order);
+    },
+    async sendReceipt(order, run) {
+      await run.keyed("email receipt", `receipt-${order.orderId}`, (key) =>
+        mailer.send({ to: order.email, idempotencyKey: key }),
+      );
+      return run.done(order);
     },
   },
 });
 
-export class Incident extends DurableObject {
-  ak = acktors(durableObjectHost(this.ctx), { runs: { incident } });
-  report(id: string, text: string) {
-    return this.ak.submit("incident", text, { key: id });
+export class Shop extends DurableObject {
+  ak = acktors(durableObjectHost(this.ctx), { runs: { checkout } });
+
+  placeOrder(order: Order) {
+    return this.ak.submit("checkout", order, { key: order.orderId }); // a resent order starts once
   }
   alarm() {
-    return this.ak.alarm();
+    return this.ak.alarm(); // the steps run from the object's alarm
   }
 }
 ```
 
-Step names are checked by TypeScript, so `run.next("rolback")` is a compile error rather than a surprise at 3 a.m.
+If the object restarts after the charge, it skips straight to the receipt. If it restarts during the charge, `verify` asks the payment provider whether it went through instead of charging again.
+
+Step names are checked by TypeScript, so `run.next("sendReciept")` is a compile error rather than a surprise at 3 a.m.
 
 ## How it compares
 
-**Writing it by hand works, if you know what breaks.** A careful hand-written version took about 170 lines and held up as well as Acktors. But when three AI coding agents got an ordinary feature request instead of a list of failure cases, two of the three wrote code that lost 52 of 60 tasks after one restart. Acktors is that careful version, by default.
+**Writing it by hand works, if you know what breaks.** In my tests, a careful hand-written version took about 170 lines and held up as well as Acktors. But when three AI coding agents got an ordinary feature request instead of a list of failure cases, two of the three wrote code that lost 52 of 60 tasks after one restart. Acktors is that careful version, by default.
 
 **Cloudflare is building the same thing, which is a good sign.** Their Agents SDK is moving fast in this direction. It has an experimental feature called Tasks: named steps with saved results, sleeps, retries, and keys that make repeats harmless. Their chat agents now run every turn on it, and it tells your code which step a crash cut off. When the platform's own team reaches the same ideas, the problem is real and the shape of the answer is right.
 
@@ -81,7 +88,7 @@ The difference is that Acktors is more explicit and lighter:
 |                                   | Cloudflare Tasks                                                                | Acktors                                    |
 | --------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------ |
 | How it resumes                    | Runs the function again from the top, skipping saved steps                      | Jumps to the saved named step              |
-| A renamed step after a deploy     | Ran again in testing (a test card was charged twice); put a version in the name | Caught; the run pauses until code fits     |
+| A renamed step after a deploy     | Ran again in my test (a test card was charged twice); put a version in the name | Caught; the run pauses until code fits     |
 | A call cut off by a crash         | Tells you which step; checking is up to you                                     | `once` + your check, or a plain "unknown"  |
 | Outside calls                     | Every step may repeat; pass its key along                                       | Each call says `safe`, `keyed` or `once`   |
 | Waiting for a message or approval | Sleeps only                                                                     | `wait`, with a timeout                     |
@@ -93,15 +100,15 @@ The Agents SDK also does much more: streaming replies to the browser, model and 
 
 Temporal, Inngest and Cloudflare Workflows resume the same way Tasks does, by replaying from the top. That works when old tasks can keep running on old code. On Cloudflare they can't: every paused task meets your newest code at the next deploy.
 
-## How it got here
+## How I got here
 
 - **The idea.** It began as a lighter take on Cloudflare's agent toolkit. Sorting 158 of its reliability fixes by cause showed over half came from one thing: no single saved record of where a task was.
 - **Prototype.** It survived about 4,000 simulated crashes with no failures.
-- **Real Cloudflare.** 884 crash tests and 6 real deploys: no repeated actions, no lost tasks. It also corrected some assumptions:
+- **Real Cloudflare.** 884 crash tests and 6 real deploys: no repeated actions, no lost tasks. It also corrected me:
   - deploys didn't cut off busy objects, so the pitch moved from surviving deploys to surviving restarts;
   - code briefly ran an older version during one rollout, so a run that doesn't fit the code pauses instead of failing;
   - calls between objects failed for about 21 seconds once, and the retrying outbox absorbed it.
-- **Checking for bias.** The first tests favoured Acktors. Fixed, they showed careful hand-written code ties Acktors when the writer knows what breaks. Most code isn't written that way.
+- **Checking my own bias.** My first tests favoured Acktors. Fixed, they showed careful hand-written code ties Acktors when the writer knows what breaks. Most code isn't written that way.
 - **Why "unknown".** Told a cut-off action was "unknown", real AI models checked before retrying 117 times out of 120, against 50 out of 120 when it was reported as an error.
 
 ## Status
