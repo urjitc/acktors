@@ -1,14 +1,14 @@
-import type { Core, CoreTx } from "../core.ts";
-import type { Inbound } from "../inbox.ts";
-import type { Address } from "./define.ts";
-import { SYSTEM_CHANNEL } from "../log.ts";
-import { enqueue } from "../outbox.ts";
-import { isLive, load, type RunRow } from "./row.ts";
+import type { AcktorsTx, Core } from "./acktors.ts";
+import type { Inbound } from "./incoming-messages.ts";
+import type { Address } from "./define-run.ts";
+import { SYSTEM_CHANNEL } from "./event-log.ts";
+import { enqueue } from "./outgoing-messages.ts";
+import { isLive, load, type RunRow } from "./saved-run.ts";
 
 /** Start a run from a Submit message, or queue it behind the live run on its lane. */
 export function createRun(
   core: Core,
-  tx: CoreTx,
+  tx: AcktorsTx,
   message: Extract<Inbound, { _tag: "Submit" }>,
 ): void {
   const definition = core.settings.runs[message.run];
@@ -47,9 +47,10 @@ export function createRun(
   );
 }
 
+/** Give mail to a live run. A run parked by `wait` wakes up; a sleeping one doesn't. */
 export function deliverMail(
   core: Core,
-  tx: CoreTx,
+  tx: AcktorsTx,
   runId: string,
   key: string,
   body: unknown,
@@ -69,7 +70,6 @@ export function deliverMail(
     key,
     JSON.stringify(body ?? null),
   );
-  // A run parked by wait() wakes on mail; a sleeping run doesn't. An active run sees it next step.
   if (run.status === "waiting" && run.wake === "wait")
     tx.exec(
       "UPDATE _acktors_runs SET status = 'active', wake = NULL, due = ? WHERE id = ?",
@@ -80,7 +80,7 @@ export function deliverMail(
 }
 
 /** Cancel a live run and, through the outbox, every child it started. */
-export function cancelRun(core: Core, tx: CoreTx, runId: string, reason: string): boolean {
+export function cancelRun(core: Core, tx: AcktorsTx, runId: string, reason: string): boolean {
   const run = load(tx, runId);
   if (!run || !isLive(run.status)) return false;
   const now = core.host.now();
@@ -97,7 +97,7 @@ export function cancelRun(core: Core, tx: CoreTx, runId: string, reason: string)
 }
 
 /** Give a failed run a fresh set of attempts at the step it failed on. */
-export function retryRun(core: Core, tx: CoreTx, runId: string): boolean {
+export function retryRun(core: Core, tx: AcktorsTx, runId: string): boolean {
   const run = load(tx, runId);
   if (run?.status !== "failed") return false;
   tx.exec(
@@ -112,7 +112,7 @@ export function retryRun(core: Core, tx: CoreTx, runId: string): boolean {
 /** End a run: record the outcome, reply to its parent, and start the next run on its lane. */
 export function finish(
   core: Core,
-  tx: CoreTx,
+  tx: AcktorsTx,
   run: RunRow,
   status: "done" | "failed" | "cancelled",
   outcome: unknown,

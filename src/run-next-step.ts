@@ -1,20 +1,20 @@
-import type { Core } from "../core.ts";
-import type { Mail, StepResult } from "./define.ts";
-import { UnknownStepError } from "../errors.ts";
-import { SYSTEM_CHANNEL } from "../log.ts";
-import { enqueue } from "../outbox.ts";
-import { makeContext, type StepRecord } from "./context.ts";
-import { fit } from "./fit.ts";
-import { finish } from "./lifecycle.ts";
-import { load, toRun, type RunRow } from "./row.ts";
+import type { Core } from "./acktors.ts";
+import type { Mail, StepResult } from "./define-run.ts";
+import { UnknownStepError } from "./errors.ts";
+import { SYSTEM_CHANNEL } from "./event-log.ts";
+import { enqueue } from "./outgoing-messages.ts";
+import { finish } from "./run-lifecycle.ts";
+import { load, toRun, type RunRow } from "./saved-run.ts";
+import { fit } from "./state-shape-check.ts";
+import { makeContext, type StepRecord } from "./step-helpers.ts";
 
 const BLOCKED_BASE_MS = 30_000;
 const BLOCKED_CAP_MS = 10 * 60_000;
 const ERROR_CAP_MS = 30_000;
 
 /**
- * Claim the next due run and run one step of it. Returns false when nothing is due.
- * Writes: one to claim (the run row), then one commit for progress (the run row and a log row).
+ * Run one step of the next due run, in three parts: claim it, run the step's code, save the
+ * result. Returns false when nothing is due.
  */
 export async function runDueStep(core: Core): Promise<boolean> {
   const { host, settings } = core;
@@ -27,13 +27,13 @@ export async function runDueStep(core: Core): Promise<boolean> {
   const run = toRun(picked);
   const definition = settings.runs[run.def];
   const timedOut = run.status === "waiting" && run.wake === "wait";
-  // The saved position is checked once per object life (deploys start new lives), and on every blocked retry.
+  // Checked once after each restart or deploy, and again on every retry of a blocked run.
   const check =
     core.checked.has(run.id) && run.status !== "blocked"
       ? ({ _tag: "Fits" } as const)
       : await fit(definition, run);
 
-  // Claim: record the check, count the attempt, take a lease.
+  // Claim: record the check, count the attempt, and push `due` a lease ahead so a crash retries it.
   const claimed = core.commit((tx): RunRow | null => {
     if (check._tag === "Blocked") {
       const retryAt = now + Math.min(BLOCKED_BASE_MS * 2 ** run.attempts, BLOCKED_CAP_MS);
@@ -102,7 +102,6 @@ export async function runDueStep(core: Core): Promise<boolean> {
     if (result._tag !== "Done" && !Object.hasOwn(definition.steps, result.step))
       throw new UnknownStepError(claimed.def, result.step);
   } catch (error) {
-    // Retry after a backoff; the attempt counter turns repeated failures into "failed".
     core.commit((tx) => {
       const retryAt = host.now() + Math.min(100 * 2 ** claimed.attempts, ERROR_CAP_MS);
       tx.exec(
@@ -119,11 +118,10 @@ export async function runDueStep(core: Core): Promise<boolean> {
     return true;
   }
 
-  // Progress: state, consumed mail, outgoing messages, sends and the step's log row. One commit.
+  // Save: new state, used-up mail, messages and sends, all in one commit.
   core.commit((tx) => {
     const current = load(tx, run.id);
     if (current?.status !== "active") {
-      // Cancelled while the step ran: its results are dropped.
       tx.log(
         "step-discarded",
         { step: claimed.step, status: current?.status ?? "missing" },
@@ -164,7 +162,7 @@ export async function runDueStep(core: Core): Promise<boolean> {
       );
       return;
     }
-    // Wait. Mail that arrived during the step wakes it straight away, unless it's a sleep.
+    // Mail that arrived during the step wakes a wait straight away.
     const pending =
       !result.ignoreMail &&
       tx.exec("SELECT 1 FROM _acktors_mail WHERE run = ? LIMIT 1", run.id).length > 0;
@@ -181,7 +179,7 @@ export async function runDueStep(core: Core): Promise<boolean> {
   return true;
 }
 
-/** The earliest time any run or outbox message is due, for the alarm. */
+/** The earliest time any run or outgoing message is due, for the alarm. */
 export function nextDue(core: Core): number | null {
   const row = core.host.exec(
     `SELECT min(m) AS m FROM (

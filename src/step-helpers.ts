@@ -1,9 +1,9 @@
-import type { Core } from "../core.ts";
-import type { Inbound } from "../inbox.ts";
-import type { Address, Mail, Once, RunContext } from "./define.ts";
-import type { RunRow } from "./row.ts";
-import { SecondOnceError } from "../errors.ts";
-import { DEFAULT_CHANNEL } from "../log.ts";
+import type { Core } from "./acktors.ts";
+import type { Address, Mail, Once, RunContext } from "./define-run.ts";
+import { SecondOnceError } from "./errors.ts";
+import { DEFAULT_CHANNEL } from "./event-log.ts";
+import type { Inbound } from "./incoming-messages.ts";
+import type { RunRow } from "./saved-run.ts";
 
 /** What a step did besides returning, written with its progress. */
 export interface StepRecord {
@@ -17,7 +17,7 @@ export interface StepRecord {
   readonly messages: { readonly to: Address; readonly message: Inbound }[];
 }
 
-/** The `run` argument a step receives. Effects run immediately; sends and messages wait for progress. */
+/** The `run` argument a step receives. Outside calls happen now; sends and messages are saved with the step. */
 export function makeContext(
   core: Core,
   run: RunRow,
@@ -51,7 +51,7 @@ export function makeContext(
       if (onceUsed) throw new SecondOnceError(run.def, run.step);
       onceUsed = true;
       if (run.effect !== null) {
-        // Started in an earlier life and never recorded: it may or may not have happened.
+        // Started before a crash and never recorded: it may or may not have happened.
         if (!options?.verify) {
           record.effects.push({ name, kind: "once", result: "unknown" });
           return { _tag: "Unknown" };
@@ -61,10 +61,8 @@ export function makeContext(
           record.effects.push({ name, kind: "once", result: "verified" });
           return { _tag: "Done", value: found };
         }
-        // Verified as not done: make the call. "Started" is already saved.
       } else {
-        // Saved before the call. It also fences off a stale copy of this object: Cloudflare refuses
-        // its storage writes, so it throws here instead of making the call a second time.
+        // Saved before the call. A stale copy of this object can't save, so it stops here.
         core.commit(
           (tx) => void tx.exec("UPDATE _acktors_runs SET effect = ? WHERE id = ?", name, run.id),
         );

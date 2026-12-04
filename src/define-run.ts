@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "../schema.ts";
+import type { StandardSchemaV1 } from "./state-shape-check.ts";
 
 /** Where a run is: the step to run next, and the data it carries. */
 export interface Position<S, N extends string> {

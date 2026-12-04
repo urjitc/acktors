@@ -1,15 +1,12 @@
-import type { CoreTx } from "../core.ts";
-import type { Row, SqlValue } from "../host.ts";
+import type { Host, Row, SqlValue } from "./host.ts";
 
 /**
- * Run lifecycle:
+ * How a run moves:
  *   queued  -> active   (its lane frees up)
- *   active  -> active   (step done, next one due now) | waiting | done | failed
+ *   active  -> active (next step) | waiting | done | failed
  *   waiting -> active   (mail arrives, or a timeout or sleep ends)
- *   any     -> blocked  (the saved position doesn't fit the code; re-checked on a backoff)
+ *   any     -> blocked  (its saved position doesn't fit the code; checked again later)
  *   any live status -> cancelled
- * A run is due when `due <= now`. Claiming a step pushes `due` a lease ahead, so a crash mid-step
- * retries it after the lease.
  */
 export type RunStatus =
   | "queued"
@@ -55,7 +52,7 @@ export const toRun = (r: Row): RunRow => ({
   parent: text(r["parent"]),
 });
 
-export const load = (tx: Pick<CoreTx, "exec">, id: string): RunRow | undefined => {
-  const row = tx.exec("SELECT * FROM _acktors_runs WHERE id = ?", id)[0];
+export const load = (db: Pick<Host, "exec">, id: string): RunRow | undefined => {
+  const row = db.exec("SELECT * FROM _acktors_runs WHERE id = ?", id)[0];
   return row && toRun(row);
 };

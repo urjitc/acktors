@@ -1,4 +1,4 @@
-import type { Host, Row, SqlValue } from "../host.ts";
+import type { Host, Row, SqlValue } from "./host.ts";
 
 /**
  * The parts of a Durable Object's `ctx` that Acktors uses. A real `DurableObjectState` fits this
@@ -27,7 +27,7 @@ export function durableObjectHost(ctx: DurableObjectContext): Host {
   return {
     exec: (query, ...params) => storage.sql.exec(query, ...params).toArray(),
     transaction: (fn) => storage.transactionSync(fn),
-    // The returned promises need no await: output gates hold replies until the alarm is saved.
+    // No await needed: Cloudflare holds replies until the alarm is saved.
     setAlarm: (at) => void storage.setAlarm(at),
     deleteAlarm: () => void storage.deleteAlarm(),
     sockets: () =>

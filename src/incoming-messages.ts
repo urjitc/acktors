@@ -1,8 +1,8 @@
-import type { Core } from "./core.ts";
-import type { Address } from "./runs/define.ts";
-import { cancelRun, createRun, deliverMail } from "./runs/lifecycle.ts";
+import type { Core } from "./acktors.ts";
+import type { Address } from "./define-run.ts";
+import { cancelRun, createRun, deliverMail } from "./run-lifecycle.ts";
 
-/** A message arriving at an object: from a client, another object's outbox, or your own code. */
+/** A message arriving at an object: from a client, another object, or your own code. */
 export type Inbound =
   | {
       readonly _tag: "Submit";
@@ -16,15 +16,11 @@ export type Inbound =
   | { readonly _tag: "Mail"; readonly key: string; readonly runId: string; readonly body: unknown }
   | { readonly _tag: "Cancel"; readonly key: string; readonly runId: string };
 
-/**
- * Accept a message once per key, ever. Returns false for a repeat, which is safe to ignore: the
- * first copy was already acted on. Synchronous, so call it from fetch, RPC or a socket handler.
- */
+/** Accept a message once per key, ever. Returns false for a repeat, which is safe to ignore. */
 export function receive(core: Core, message: Inbound): boolean {
   return core.commit((tx) => {
     if (tx.exec("SELECT 1 FROM _acktors_inbox WHERE key = ?", message.key).length > 0) return false;
-    const now = core.host.now();
-    tx.exec("INSERT INTO _acktors_inbox (key, at) VALUES (?, ?)", message.key, now);
+    tx.exec("INSERT INTO _acktors_inbox (key, at) VALUES (?, ?)", message.key, core.host.now());
     switch (message._tag) {
       case "Submit":
         createRun(core, tx, message);

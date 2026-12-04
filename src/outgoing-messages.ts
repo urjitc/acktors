@@ -1,14 +1,15 @@
-import type { Core, CoreTx } from "./core.ts";
-import type { Inbound } from "./inbox.ts";
-import type { Address } from "./runs/define.ts";
-import { SYSTEM_CHANNEL } from "./log.ts";
+import type { AcktorsTx, Core } from "./acktors.ts";
+import type { Address } from "./define-run.ts";
+import { SYSTEM_CHANNEL } from "./event-log.ts";
+import type { Inbound } from "./incoming-messages.ts";
+
+const RETRY_CAP_MS = 3_000;
 
 /**
- * Messages to other objects are saved in the same commit as the step that sends them, then
- * delivered by the alarm until the receiver accepts them. The receiver's inbox drops repeats by
- * key, so at-least-once delivery becomes exactly-once processing.
+ * Save a message to another object, in the same commit as the step that sends it. The alarm then
+ * delivers it until the receiver accepts it, and the receiver drops repeats by key.
  */
-export function enqueue(tx: CoreTx, now: number, to: Address, message: Inbound): void {
+export function enqueue(tx: AcktorsTx, now: number, to: Address, message: Inbound): void {
   tx.exec(
     "INSERT INTO _acktors_outbox (ns, name, message, due) VALUES (?, ?, ?, ?)",
     to.ns,
@@ -18,10 +19,8 @@ export function enqueue(tx: CoreTx, now: number, to: Address, message: Inbound):
   );
 }
 
-const RETRY_CAP_MS = 3_000;
-
-/** Deliver every due message. A failed delivery is retried with backoff, capped at 3 s. */
-export async function drain(core: Core, limit = 50): Promise<void> {
+/** Deliver every due message. A failed delivery is retried with a growing delay, capped at 3 s. */
+export async function deliverDue(core: Core, limit = 50): Promise<void> {
   const rows = core.host.exec(
     "SELECT * FROM _acktors_outbox WHERE due <= ? ORDER BY id LIMIT ?",
     core.host.now(),
@@ -30,9 +29,10 @@ export async function drain(core: Core, limit = 50): Promise<void> {
   for (const row of rows) {
     const id = Number(row["id"]);
     const attempts = Number(row["attempts"]);
+    const to = { ns: String(row["ns"]), name: String(row["name"]) };
     const message = JSON.parse(String(row["message"])) as Inbound;
     try {
-      await core.settings.deliver({ ns: String(row["ns"]), name: String(row["name"]) }, message);
+      await core.settings.deliver(to, message);
       core.commit((tx) => void tx.exec("DELETE FROM _acktors_outbox WHERE id = ?", id));
     } catch (error) {
       core.commit((tx) => {
@@ -45,11 +45,7 @@ export async function drain(core: Core, limit = 50): Promise<void> {
         if (attempts === 0)
           tx.log(
             "delivery-retry",
-            {
-              to: `${String(row["ns"])}/${String(row["name"])}`,
-              key: message.key,
-              error: String(error),
-            },
+            { to: `${to.ns}/${to.name}`, key: message.key, error: String(error) },
             { channel: SYSTEM_CHANNEL },
           );
       });

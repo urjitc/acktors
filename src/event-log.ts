@@ -1,10 +1,10 @@
-import type { Tx } from "./commit.ts";
 import type { Host } from "./host.ts";
+import type { Tx } from "./transaction.ts";
 
 /**
- * One row of the object's log: what happened, in order. Clients read it by cursor (`seq`) and
- * filter by `channel`. Acktors writes `input`, `step`, `outcome`, `mail`, `blocked` and similar
- * kinds on the `acktors` channel; `send()` and your own entries go on the channels you choose.
+ * One entry in the object's log: what happened, in order. Clients read it by cursor (`seq`) and
+ * filter by `channel`. Acktors writes its own entries (`input`, `step`, `outcome`, `blocked`, …) on
+ * the `acktors` channel; `send()` and your entries go on the channels you choose.
  */
 export interface LogEntry {
   readonly seq: number;
@@ -21,6 +21,13 @@ export const DEFAULT_CHANNEL = "main";
 export interface LogOptions {
   readonly channel?: string;
   readonly run?: string | null;
+}
+
+export interface ReadOptions {
+  /** Return entries after this `seq`. */
+  readonly after?: number;
+  readonly channels?: readonly string[];
+  readonly limit?: number;
 }
 
 export function append(
@@ -42,13 +49,6 @@ export function append(
     at,
   );
   return { seq: Number(row?.["seq"]), channel, kind, run, body: JSON.parse(json) as unknown, at };
-}
-
-export interface ReadOptions {
-  /** Return entries after this `seq`. */
-  readonly after?: number;
-  readonly channels?: readonly string[];
-  readonly limit?: number;
 }
 
 export function read(host: Pick<Host, "exec">, options: ReadOptions = {}): LogEntry[] {

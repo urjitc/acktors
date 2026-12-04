@@ -1,16 +1,14 @@
-import { commit as rawCommit, type NotPromise } from "./commit.ts";
-import type { Core, CoreTx, Settings } from "./core.ts";
-import { TABLES } from "./core.ts";
+import { pushToClients, hello, type HelloOptions } from "./client-sync.ts";
+import { migrate, TABLES } from "./database-tables.ts";
+import type { Address, AnyRun, RunDefinition } from "./define-run.ts";
+import { append, read, type LogEntry, type LogOptions, type ReadOptions } from "./event-log.ts";
 import type { Host, Socket } from "./host.ts";
-import { receive, type Inbound } from "./inbox.ts";
-import { append, read, type LogEntry, type LogOptions, type ReadOptions } from "./log.ts";
-import { migrate, type Migration } from "./migrate.ts";
-import { drain } from "./outbox.ts";
-import type { Address, AnyRun, RunDefinition } from "./runs/define.ts";
-import { cancelRun, retryRun } from "./runs/lifecycle.ts";
-import type { RunStatus } from "./runs/row.ts";
-import { nextDue, runDueStep } from "./runs/step.ts";
-import { hello, push, type HelloOptions } from "./sync.ts";
+import { receive, type Inbound } from "./incoming-messages.ts";
+import { deliverDue } from "./outgoing-messages.ts";
+import { cancelRun, retryRun } from "./run-lifecycle.ts";
+import { nextDue, runDueStep } from "./run-next-step.ts";
+import { load, type RunStatus } from "./saved-run.ts";
+import { commit, type NotPromise, type Tx } from "./transaction.ts";
 
 export interface AcktorsOptions<R extends Record<string, AnyRun>> {
   /** The runs this object can execute, by name. */
@@ -19,7 +17,7 @@ export interface AcktorsOptions<R extends Record<string, AnyRun>> {
   readonly self?: () => Address;
   /** Hand a message to another object's `receive` (for Cloudflare: an RPC call on its stub). */
   readonly deliver?: (to: Address, message: Inbound) => Promise<void>;
-  /** How long a claimed step may run before a crash is assumed and it's retried. Default 30 s. */
+  /** How long a step may run before a crash is assumed and it's retried. Default 30 s. */
   readonly leaseMs?: number;
   /** Tries per step (crashes and errors) before the run fails. Default 5. */
   readonly maxAttempts?: number;
@@ -33,6 +31,29 @@ export interface RunInfo {
   readonly status: RunStatus;
   readonly step: string;
   readonly attempts: number;
+}
+
+/** A transaction that can also append to the event log. */
+export interface AcktorsTx extends Tx {
+  log(kind: string, body: unknown, options?: LogOptions): LogEntry;
+}
+
+export interface Settings {
+  readonly runs: Readonly<Record<string, AnyRun>>;
+  readonly self: () => Address;
+  readonly deliver: (to: Address, message: Inbound) => Promise<void>;
+  readonly leaseMs: number;
+  readonly maxAttempts: number;
+  readonly retentionMs: number;
+}
+
+/** What the internal pieces share: the host, the settings, and a commit that logs and re-arms. */
+export interface Core {
+  readonly host: Host;
+  readonly settings: Settings;
+  readonly commit: <T>(fn: (tx: AcktorsTx) => NotPromise<T>) => T;
+  /** Runs whose saved position was already checked against the code since this object started. */
+  readonly checked: Set<string>;
 }
 
 type InputOf<D> = D extends RunDefinition<infer _S, infer I, infer _N> ? I : never;
@@ -66,36 +87,35 @@ export function acktors<const R extends Record<string, AnyRun>>(
   };
 
   let alarmAt: number | null | undefined;
-  let pumping = false;
+  let inAlarm = false;
   let lastHousekeeping = 0;
 
   const core: Core = {
     host,
     settings,
     checked: new Set(),
-    commit<T>(fn: (tx: CoreTx) => NotPromise<T>): T {
+    commit: (fn) => {
       const entries: LogEntry[] = [];
-      return rawCommit(host, (tx) => {
-        const ctx: CoreTx = {
-          ...tx,
-          log: (kind, body, opts) => {
-            const e = append(tx, host.now(), kind, body, opts);
-            entries.push(e);
-            return e;
-          },
-        };
+      return commit(host, (tx) => {
         tx.afterCommit(() => {
           rearm();
-          push(core, entries);
+          pushToClients(core, entries);
         });
-        return fn(ctx);
+        return fn({
+          ...tx,
+          log: (kind, body, opts) => {
+            const entry = append(tx, host.now(), kind, body, opts);
+            entries.push(entry);
+            return entry;
+          },
+        });
       });
     },
   };
 
-  /** Point the alarm at the earliest due work. Skipped while the alarm handler runs; it re-arms at the end. */
+  // The alarm handler re-arms once at the end, so commits inside it skip this.
   function rearm(): void {
-    if (pumping) return;
+    if (inAlarm) return;
     const due = nextDue(core);
     if (due === alarmAt) return;
     if (due === null) host.deleteAlarm();
@@ -103,7 +123,7 @@ export function acktors<const R extends Record<string, AnyRun>>(
     alarmAt = due;
   }
 
-  /** During a batch, keep an alarm a lease ahead so a crash mid-batch still resumes. Refreshed at half the lease. */
+  // While steps run, keep an alarm a lease ahead, so a crash mid-batch still resumes.
   function keepLease(): void {
     const now = host.now();
     if (alarmAt != null && alarmAt - now > settings.leaseMs / 2) return;
@@ -126,9 +146,7 @@ export function acktors<const R extends Record<string, AnyRun>>(
 
   return {
     /** Save your own table writes and log entries together, then push the entries to clients. */
-    commit<T>(fn: (tx: CoreTx) => NotPromise<T>): T {
-      return core.commit(fn);
-    },
+    commit: core.commit,
     /** Accept a message once per key. False means a repeat, already acted on. */
     receive: (message: Inbound): boolean => receive(core, message),
     /** Start a run. `key` names it and dedupes repeats, so a retried request starts it once. */
@@ -137,13 +155,7 @@ export function acktors<const R extends Record<string, AnyRun>>(
       input: InputOf<R[K]>,
       opts: { readonly key: string; readonly lane?: string },
     ): boolean {
-      return receive(core, {
-        _tag: "Submit",
-        key: opts.key,
-        run,
-        input,
-        ...(opts.lane === undefined ? {} : { lane: opts.lane }),
-      });
+      return receive(core, { _tag: "Submit", run, input, ...opts });
     },
     /** Mail for a run (an approval, a user's follow-up). Deduped by key. */
     mail: (runId: string, body: unknown, key: string): boolean =>
@@ -153,23 +165,23 @@ export function acktors<const R extends Record<string, AnyRun>>(
     /** Give a failed run new attempts at the step it failed on. */
     retry: (runId: string): boolean => core.commit((tx) => retryRun(core, tx, runId)),
 
-    /** The alarm handler. Delivers the outbox and runs due steps. Never throws. */
+    /** The alarm handler. Delivers outgoing messages and runs due steps. Never throws. */
     async alarm(): Promise<void> {
       alarmAt = null;
-      if (pumping) return keepLease(); // fired during a long step: keep a lease alarm armed
-      pumping = true;
+      if (inAlarm) return keepLease();
+      inAlarm = true;
       try {
         for (let i = 0; i < MAX_STEPS_PER_ALARM; i++) {
           keepLease();
-          await drain(core);
+          await deliverDue(core);
           if (!(await runDueStep(core))) break;
         }
-        await drain(core);
+        await deliverDue(core);
         housekeeping();
       } catch (error) {
         console.error("acktors: alarm", error);
       } finally {
-        pumping = false;
+        inAlarm = false;
         try {
           rearm();
         } catch (error) {
@@ -181,24 +193,18 @@ export function acktors<const R extends Record<string, AnyRun>>(
     hello: (socket: Socket, opts?: HelloOptions): void => hello(core, socket, opts),
     read: (opts?: ReadOptions): LogEntry[] => read(host, opts),
     run(id: string): RunInfo | undefined {
-      const r = host.exec(
-        "SELECT id, def, status, step, attempts FROM _acktors_runs WHERE id = ?",
-        id,
-      )[0];
+      const run = load(host, id);
       return (
-        r && {
-          id: String(r["id"]),
-          run: String(r["def"]),
-          status: String(r["status"]) as RunStatus,
-          step: String(r["step"]),
-          attempts: Number(r["attempts"]),
+        run && {
+          id: run.id,
+          run: run.def,
+          status: run.status,
+          step: run.step,
+          attempts: run.attempts,
         }
       );
     },
-    /** Migrations for your own tables, with the same once-and-in-order rules. */
-    migrate: (owner: string, steps: readonly Migration[]): void => migrate(host, owner, steps),
   };
 }
 
 export type Acktors = ReturnType<typeof acktors>;
-export type { LogOptions };

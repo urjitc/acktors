@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { Host, Row, Socket, SqlValue } from "../host.ts";
+import type { Host, Row, Socket, SqlValue } from "./host.ts";
 
 /** A socket for tests: it records what was sent to it. */
 export interface MemorySocket extends Socket {
@@ -30,7 +30,6 @@ export function nodeHost(
 
   const exec = (query: string, ...params: SqlValue[]): Row[] => {
     const stmt = db.prepare(query);
-    // Statements that return rows (SELECT, or anything with RETURNING) go through all(); the rest through run().
     return stmt.columns().length > 0 ? (stmt.all(...params) as Row[]) : (stmt.run(...params), []);
   };
 
