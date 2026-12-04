@@ -2,7 +2,7 @@
   "name": "acktors",
   "version": "0.0.0",
   "private": true,
-  "description": "Multi-step work on Cloudflare Durable Objects that happens exactly once, through crashes and deploys.",
+  "description": "Durable work on Durable Objects.",
   "license": "MIT",
   "files": [
     "dist"
