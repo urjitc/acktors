@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vite-plus/test";
-import { defineRun } from "../src/runs/define.ts";
-import { Crash, TestObject, type Life } from "./support.ts";
+import { defineRun } from "../src/define-run.ts";
+import { Crash, TestObject, type Life } from "./test-helpers.ts";
 
 vi.spyOn(console, "error").mockImplementation(() => {});
 

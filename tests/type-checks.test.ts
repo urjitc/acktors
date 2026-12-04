@@ -1,8 +1,8 @@
 import { expectTypeOf, test } from "vite-plus/test";
-import { defineRun, type AnyRun } from "../src/runs/define.ts";
-import type { StandardSchemaV1 } from "../src/schema.ts";
 import { acktors } from "../src/acktors.ts";
-import { nodeHost } from "../src/hosts/node.ts";
+import { defineRun, type AnyRun } from "../src/define-run.ts";
+import { nodeHost } from "../src/node-host.ts";
+import type { StandardSchemaV1 } from "../src/state-shape-check.ts";
 
 const counter: StandardSchemaV1<unknown, { n: number }> = {
   "~standard": {

@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { acktors, type AcktorsOptions } from "../src/acktors.ts";
+import type { AnyRun } from "../src/define-run.ts";
 import type { Host } from "../src/host.ts";
-import { nodeHost, type NodeHost } from "../src/hosts/node.ts";
-import type { AnyRun } from "../src/runs/define.ts";
-import type { StandardSchemaV1 } from "../src/schema.ts";
+import { nodeHost, type NodeHost } from "../src/node-host.ts";
+import type { StandardSchemaV1 } from "../src/state-shape-check.ts";
 
 /** A schema that accepts anything, for tests that don't care about shape. */
 export const anything = <T>(): StandardSchemaV1<unknown, T> => ({
@@ -102,7 +102,7 @@ export class TestObject<R extends Record<string, AnyRun>> {
     return this;
   }
 
-  /** Writes made so far on this database connection, as SQLite counts them. */
+  /** Rows written so far on this database, as SQLite counts them. */
   rowsWritten(): number {
     return Number(this.db.prepare("SELECT total_changes() AS n").get()?.["n"]);
   }
